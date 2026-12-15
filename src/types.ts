@@ -202,6 +202,7 @@ export interface DashboardOverviewData {
   insights: { insights: string[] };
   transactions: TransactionRow[];
   transactions_total: number;
+  uncategorized_count: number;
   available_categories: string[];
   all_categories: string[];
   forecast: ForecastData;
@@ -219,8 +220,12 @@ export interface AdminOverviewData {
   total_transactions: number;
 }
 
+export interface AdminUserRow extends UserProfile {
+  transaction_count?: number;
+}
+
 export interface AdminUsersData {
-  users: UserProfile[];
+  users: AdminUserRow[];
   total: number;
   limit: number;
   offset: number;
@@ -232,6 +237,9 @@ export interface UploadResult {
   rows_loaded?: number;
   rows_skipped?: number;
   duplicates_skipped?: number;
+  uncategorized_count?: number;
   total_transactions?: number;
+  detected_bank?: string | null;
+  detected_format?: string;
   preview?: string;
 }

@@ -81,7 +81,7 @@ const PAGE_HEADERS: Record<WorkspacePage, { emoji: string; description: string }
   },
   Transactions: {
     emoji: '💳',
-    description: 'Search, filter, reassign categories inline, log manual entries, and export CSVs.',
+    description: 'Search, filter, categorize unrecognized merchants, and export CSVs.',
   },
   'Budgets & Recurring': {
     emoji: '🎯',
@@ -93,7 +93,7 @@ const PAGE_HEADERS: Record<WorkspacePage, { emoji: string; description: string }
   },
   'Import Statements': {
     emoji: '📥',
-    description: 'Upload a CSV or text-based PDF statement to append new rows or replace history.',
+    description: 'Upload CSV, Excel (.xls/.xlsx), TSV, or PDF statements directly from your bank portal.',
   },
   Settings: {
     emoji: '⚙️',
@@ -101,7 +101,7 @@ const PAGE_HEADERS: Record<WorkspacePage, { emoji: string; description: string }
   },
   'Admin Portal': {
     emoji: '🛡️',
-    description: 'Read-only aggregate account metrics and user directory.',
+    description: 'Platform-wide account metrics, user directory, role management, and access controls.',
   },
 };
 
@@ -133,6 +133,7 @@ export default function App() {
 
   const [page, setPage] = useState<WorkspacePage>('Overview');
   const [period, setPeriod] = useState<PeriodRange>('all');
+  const [initialTxCategory, setInitialTxCategory] = useState<string>('All');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const [overview, setOverview] = useState<DashboardOverviewData | null>(null);
@@ -257,7 +258,17 @@ export default function App() {
   }
 
   function navigateTo(target: WorkspacePage) {
+    if (target === 'Transactions') {
+      setInitialTxCategory('All');
+    }
     setPage(target);
+    setActionNotice(null);
+    setMobileNavOpen(false);
+  }
+
+  function navigateToUncategorized() {
+    setInitialTxCategory('Others');
+    setPage('Transactions');
     setActionNotice(null);
     setMobileNavOpen(false);
   }
@@ -304,7 +315,7 @@ export default function App() {
     );
   }
 
-  const currency: CurrencyCode = profile.currency || overview?.currency || 'UNITS';
+  const currency: CurrencyCode = profile.currency || overview?.currency || 'INR';
 
   const navGroups: NavGroup[] = NAV_GROUPS.map((group) => {
     if (group.label === 'Data & Account' && profile.role === 'admin') {
@@ -522,6 +533,7 @@ export default function App() {
                 error={overviewError}
                 onNavigateImport={() => navigateTo('Import Statements')}
                 onNavigateTransactions={() => navigateTo('Transactions')}
+                onReviewUncategorized={navigateToUncategorized}
               />
             )}
             {page === 'Transactions' && (
@@ -530,6 +542,7 @@ export default function App() {
                 period={period}
                 currency={currency}
                 overview={overview}
+                initialCategoryFilter={initialTxCategory}
                 onDataChanged={(msg) => triggerRefresh(msg)}
                 onUnauthorized={handleUnauthorized}
                 onNavigateImport={() => navigateTo('Import Statements')}
@@ -563,6 +576,7 @@ export default function App() {
                 maxRows={uploadLimits.maxRows}
                 onUploadSuccess={(notice) => triggerRefresh(notice)}
                 onViewOverview={() => navigateTo('Overview')}
+                onReviewUncategorized={navigateToUncategorized}
                 onUnauthorized={handleUnauthorized}
               />
             )}
@@ -581,7 +595,11 @@ export default function App() {
               />
             )}
             {page === 'Admin Portal' && profile.role === 'admin' && (
-              <AdminPortalView token={accessToken} onUnauthorized={handleUnauthorized} />
+              <AdminPortalView
+                token={accessToken}
+                currentUserId={profile.id}
+                onUnauthorized={handleUnauthorized}
+              />
             )}
 
             <footer className="mt-14 flex flex-wrap items-center justify-between gap-2 border-t border-[#e4e7e4] pt-5 text-xs text-slate-400">

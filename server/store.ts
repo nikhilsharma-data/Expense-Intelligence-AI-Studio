@@ -52,17 +52,22 @@ interface SerializedStore {
   users: UserRecord[];
   transactionsByUser: Record<string, TransactionRecord[]>;
   budgetsByUser: Record<string, Record<string, number>>;
+  merchantRulesByUser?: Record<string, Record<string, string>>;
   passwordResetTokens: PasswordResetTokenRecord[];
 }
 
 const DATA_FILE_PATH = path.resolve(process.cwd(), '.data', 'store.json');
+
+function normalizeMerchantKey(description: string): string {
+  return description.trim().toLowerCase().replace(/\s+/g, ' ');
+}
 
 function transactionDuplicateKey(txn: {
   date: string;
   description: string;
   amount: number;
 }): string {
-  const desc = txn.description.trim().toLowerCase().replace(/\s+/g, ' ');
+  const desc = normalizeMerchantKey(txn.description);
   const cents = Math.round(txn.amount * 100);
   return `${txn.date}|${desc}|${cents}`;
 }
@@ -76,6 +81,7 @@ class MemoryStore {
   readonly usersByEmail = new Map<string, number>();
   readonly transactionsByUser = new Map<number, TransactionRecord[]>();
   readonly budgetsByUser = new Map<number, Map<string, number>>();
+  readonly merchantRulesByUser = new Map<number, Map<string, string>>();
   readonly passwordResetTokens: PasswordResetTokenRecord[] = [];
 
   constructor() {
@@ -95,12 +101,13 @@ class MemoryStore {
       for (const user of parsed.users ?? []) {
         const normalized: UserRecord = {
           ...user,
-          currency: ALLOWED_CURRENCIES.has(user.currency) ? user.currency : 'UNITS',
+          currency: ALLOWED_CURRENCIES.has(user.currency) ? user.currency : 'INR',
         };
         this.users.set(normalized.id, normalized);
         this.usersByEmail.set(normalized.email, normalized.id);
         this.transactionsByUser.set(normalized.id, []);
         this.budgetsByUser.set(normalized.id, new Map());
+        this.merchantRulesByUser.set(normalized.id, new Map());
       }
 
       if (parsed.transactionsByUser) {
@@ -122,6 +129,21 @@ class MemoryStore {
               if (Number.isFinite(num) && num > 0) map.set(cat, num);
             }
             this.budgetsByUser.set(uid, map);
+          }
+        }
+      }
+
+      if (parsed.merchantRulesByUser) {
+        for (const [uidStr, entries] of Object.entries(parsed.merchantRulesByUser)) {
+          const uid = Number(uidStr);
+          if (this.users.has(uid) && entries && typeof entries === 'object') {
+            const map = new Map<string, string>();
+            for (const [merchantKey, cat] of Object.entries(entries)) {
+              if (typeof cat === 'string' && cat.trim()) {
+                map.set(merchantKey, cat.trim());
+              }
+            }
+            this.merchantRulesByUser.set(uid, map);
           }
         }
       }
@@ -148,6 +170,10 @@ class MemoryStore {
       for (const [uid, map] of this.budgetsByUser.entries()) {
         budgetsObj[String(uid)] = Object.fromEntries(map.entries());
       }
+      const merchantRulesObj: Record<string, Record<string, string>> = {};
+      for (const [uid, map] of this.merchantRulesByUser.entries()) {
+        merchantRulesObj[String(uid)] = Object.fromEntries(map.entries());
+      }
       const payload: SerializedStore = {
         nextUserId: this.nextUserId,
         nextTransactionId: this.nextTransactionId,
@@ -155,6 +181,7 @@ class MemoryStore {
         users: Array.from(this.users.values()),
         transactionsByUser: transactionsObj,
         budgetsByUser: budgetsObj,
+        merchantRulesByUser: merchantRulesObj,
         passwordResetTokens: this.passwordResetTokens,
       };
       const tmpPath = `${DATA_FILE_PATH}.tmp`;
@@ -180,12 +207,13 @@ class MemoryStore {
       role,
       is_active: true,
       token_version: 0,
-      currency: 'UNITS',
+      currency: 'INR',
     };
     this.users.set(id, user);
     this.usersByEmail.set(email, id);
     this.transactionsByUser.set(id, []);
     this.budgetsByUser.set(id, new Map());
+    this.merchantRulesByUser.set(id, new Map());
     this.save();
     return user;
   }
@@ -274,17 +302,49 @@ class MemoryStore {
     return created;
   }
 
+  getLearnedCategory(userId: number, description: string): string | null {
+    const rules = this.merchantRulesByUser.get(userId);
+    if (!rules) return null;
+    return rules.get(normalizeMerchantKey(description)) ?? null;
+  }
+
   updateTransactionCategory(
     userId: number,
     transactionId: number,
     category: string,
-  ): TransactionRecord | null {
+  ): { transaction: TransactionRecord; updatedCount: number; learnedMerchant: boolean } | null {
     const existing = this.transactionsByUser.get(userId) ?? [];
     const target = existing.find((t) => t.id === transactionId && t.user_id === userId);
     if (!target) return null;
+
+    const merchantKey = normalizeMerchantKey(target.description);
     target.category = category;
+    let updatedCount = 1;
+    let learnedMerchant = false;
+
+    if (category !== 'Others') {
+      let rules = this.merchantRulesByUser.get(userId);
+      if (!rules) {
+        rules = new Map();
+        this.merchantRulesByUser.set(userId, rules);
+      }
+      rules.set(merchantKey, category);
+      learnedMerchant = true;
+
+      for (const row of existing) {
+        if (
+          row.id !== target.id &&
+          row.category === 'Others' &&
+          normalizeMerchantKey(row.description) === merchantKey
+        ) {
+          row.category = category;
+          updatedCount += 1;
+        }
+      }
+    }
+
     this.save();
-    return target;
+    return { transaction: target, updatedCount, learnedMerchant };
   }
 
   deleteSingleTransaction(userId: number, transactionId: number): boolean {
@@ -333,6 +393,7 @@ class MemoryStore {
     }
     this.transactionsByUser.delete(userId);
     this.budgetsByUser.delete(userId);
+    this.merchantRulesByUser.delete(userId);
     for (let i = this.passwordResetTokens.length - 1; i >= 0; i -= 1) {
       if (this.passwordResetTokens[i].user_id === userId) {
         this.passwordResetTokens.splice(i, 1);

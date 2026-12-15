@@ -9,13 +9,11 @@ import {
   Download,
   FileSpreadsheet,
   Info,
-  Plus,
   Repeat,
   RotateCcw,
   Search,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import {
   ApiError,
@@ -85,14 +83,6 @@ const TEMPLATE_CSV = `date,description,amount
 function formatMetric(value: number | null | undefined, digits = 3): string {
   if (value === null || value === undefined || Number.isNaN(value)) return 'N/A';
   return value.toFixed(digits);
-}
-
-function todayIsoDate(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 }
 
 function firstName(fullName: string): string {
@@ -195,6 +185,7 @@ export function OverviewView({
   error,
   onNavigateImport,
   onNavigateTransactions,
+  onReviewUncategorized,
 }: {
   userName: string;
   overview: DashboardOverviewData | null;
@@ -203,6 +194,7 @@ export function OverviewView({
   error: string | null;
   onNavigateImport: () => void;
   onNavigateTransactions: () => void;
+  onReviewUncategorized: () => void;
 }) {
   if (loading && !overview) return <LoadingSkeleton />;
   if (error) {
@@ -219,13 +211,14 @@ export function OverviewView({
     return (
       <EmptyStatementState
         title="No transactions imported yet 📥"
-        body="Upload a CSV or text-based PDF bank statement—or log a manual transaction—to view cash flow, category breakdowns, budgets, and rolling forecasts."
+        body="Upload a CSV or text-based PDF bank statement to view cash flow, category breakdowns, budgets, and rolling forecasts."
         onNavigateImport={onNavigateImport}
       />
     );
   }
 
   const { summary, spending_split: split, insights, transactions } = overview;
+  const uncategorizedCount = overview.uncategorized_count ?? 0;
   const netSigned = formatSignedAmount(summary.total, currency);
   const weekdayTotal = split?.weekday_expense ?? 0;
   const weekendTotal = split?.weekend_expense ?? 0;
@@ -266,12 +259,34 @@ export function OverviewView({
               onClick={onNavigateTransactions}
               className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white/95 px-4 text-xs font-semibold text-slate-700 shadow-xs transition-colors hover:border-[#0f766e] hover:text-[#0f766e]"
             >
-              Manage ledger
+              View ledger
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
       </section>
+
+      {/* Only prompt when the app has unrecognized merchants */}
+      {uncategorizedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-950">
+          <span>
+            ❓{' '}
+            <strong>
+              {uncategorizedCount} unrecognized{' '}
+              {uncategorizedCount === 1 ? 'transaction' : 'transactions'}
+            </strong>{' '}
+            need a category — pick it once and the app will remember that merchant automatically.
+          </span>
+          <button
+            type="button"
+            onClick={onReviewUncategorized}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-amber-700 whitespace-nowrap shrink-0"
+          >
+            Assign categories
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 4-column KPI strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -463,7 +478,7 @@ export function OverviewView({
 }
 
 // ============================================================================
-// TRANSACTIONS VIEW (inline category override + manual entry + delete)
+// TRANSACTIONS VIEW (auto-categorized ledger; only prompts for unknown/Others)
 // ============================================================================
 
 export function TransactionsView({
@@ -471,6 +486,7 @@ export function TransactionsView({
   period,
   currency,
   overview,
+  initialCategoryFilter = 'All',
   onDataChanged,
   onUnauthorized,
   onNavigateImport,
@@ -479,6 +495,7 @@ export function TransactionsView({
   period: PeriodRange;
   currency: CurrencyCode;
   overview: DashboardOverviewData | null;
+  initialCategoryFilter?: string;
   onDataChanged: (notice?: string) => void;
   onUnauthorized: () => void;
   onNavigateImport: () => void;
@@ -486,7 +503,7 @@ export function TransactionsView({
   const PAGE_SIZE = 25;
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('All');
+  const [categoryFilter, setCategoryFilter] = useState(initialCategoryFilter);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [page, setPage] = useState(0);
@@ -502,28 +519,25 @@ export function TransactionsView({
   const [deletingRowId, setDeletingRowId] = useState<number | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
 
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [newDate, setNewDate] = useState(todayIsoDate);
-  const [newType, setNewType] = useState<'expense' | 'income'>('expense');
-  const [newAmount, setNewAmount] = useState('');
-  const [newDescription, setNewDescription] = useState('');
-  const [newCategory, setNewCategory] = useState('');
-  const [addingTx, setAddingTx] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  useEffect(() => {
+    setCategoryFilter(initialCategoryFilter);
+    setPage(0);
+  }, [initialCategoryFilter]);
 
-  const allCategories = useMemo(() => {
+  const knownCategories = useMemo(() => {
     const merged = new Set<string>(DEFAULT_CATEGORIES);
     for (const c of overview?.all_categories ?? []) merged.add(c);
-    for (const c of overview?.available_categories ?? []) merged.add(c);
-    return Array.from(merged);
-  }, [overview?.all_categories, overview?.available_categories]);
+    return Array.from(merged).filter((c) => c !== 'Others');
+  }, [overview?.all_categories]);
 
   const filterCategories = useMemo(() => {
     const present = overview?.available_categories?.length
       ? overview.available_categories
-      : allCategories;
+      : DEFAULT_CATEGORIES;
     return ['All', ...present];
-  }, [overview?.available_categories, allCategories]);
+  }, [overview?.available_categories]);
+
+  const uncategorizedCount = overview?.uncategorized_count ?? 0;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -589,23 +603,29 @@ export function TransactionsView({
     };
   }, [token, period, debouncedSearch, categoryFilter, startDate, endDate, page, reloadTick, onUnauthorized]);
 
-  async function handleCategoryChange(txId: number, nextCategory: string) {
+  async function handleAssignUnknownCategory(txId: number, nextCategory: string) {
+    if (!nextCategory || nextCategory === 'Others') return;
     setInlineError(null);
     setSavingRowId(txId);
-    const previous = rows;
-    setRows((curr) =>
-      curr.map((row) => (row.id === txId ? { ...row, category: nextCategory } : row)),
-    );
 
     try {
-      await apiRequest(`transactions/${txId}`, {
+      const { data } = await apiRequest<{
+        updated_count?: number;
+        learned_merchant?: boolean;
+      }>(`transactions/${txId}`, {
         method: 'PATCH',
         token,
         body: { category: nextCategory },
       });
-      onDataChanged(`Updated category to ${categoryEmoji(nextCategory)} ${nextCategory}.`);
+
+      const updatedCount = data.updated_count ?? 1;
+      setReloadTick((t) => t + 1);
+      onDataChanged(
+        updatedCount > 1
+          ? `Assigned ${categoryEmoji(nextCategory)} ${nextCategory} to ${updatedCount} matching transactions and saved this merchant for future uploads.`
+          : `Assigned ${categoryEmoji(nextCategory)} ${nextCategory} and saved this merchant for future uploads.`,
+      );
     } catch (err) {
-      setRows(previous);
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
@@ -634,51 +654,6 @@ export function TransactionsView({
       setInlineError(err instanceof ApiError ? err.message : 'Could not delete transaction.');
     } finally {
       setDeletingRowId(null);
-    }
-  }
-
-  async function handleAddManualTransaction(e: React.FormEvent) {
-    e.preventDefault();
-    setAddError(null);
-
-    const parsedAmount = Number(newAmount);
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      setAddError('Enter a valid amount greater than 0.');
-      return;
-    }
-    if (!newDescription.trim()) {
-      setAddError('Enter a merchant or description.');
-      return;
-    }
-
-    const signedAmount = newType === 'expense' ? -Math.abs(parsedAmount) : Math.abs(parsedAmount);
-    setAddingTx(true);
-    try {
-      await apiRequest('transactions', {
-        method: 'POST',
-        token,
-        body: {
-          date: newDate,
-          description: newDescription.trim(),
-          amount: signedAmount,
-          category: newCategory || undefined,
-        },
-      });
-      setNewAmount('');
-      setNewDescription('');
-      setNewCategory('');
-      setShowAddForm(false);
-      setPage(0);
-      setReloadTick((t) => t + 1);
-      onDataChanged('Manual transaction added to ledger.');
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onUnauthorized();
-        return;
-      }
-      setAddError(err instanceof ApiError ? err.message : 'Could not add transaction.');
-    } finally {
-      setAddingTx(false);
     }
   }
 
@@ -735,22 +710,41 @@ export function TransactionsView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-slate-500">
-          Tip: Click any row&apos;s category dropdown to reassign it immediately, or log cash purchases.
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Contextual prompt ONLY when the app couldn't recognize some merchants */}
+      {uncategorizedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 text-sm text-amber-950">
+          <span>
+            ❓{' '}
+            <strong>
+              {uncategorizedCount} unrecognized{' '}
+              {uncategorizedCount === 1 ? 'transaction' : 'transactions'}
+            </strong>{' '}
+            need your help — assign a category once and we&apos;ll apply it to matching rows and
+            remember it automatically.
+          </span>
           <button
             type="button"
-            onClick={() => {
-              setShowAddForm((v) => !v);
-              setAddError(null);
-            }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0d5e57]"
+            onClick={() => setCategoryFilter((curr) => (curr === 'Others' ? 'All' : 'Others'))}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              categoryFilter === 'Others'
+                ? 'border border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                : 'bg-amber-600 text-white hover:bg-amber-700'
+            }`}
           >
-            {showAddForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-            {showAddForm ? 'Close form' : 'Add transaction'}
+            {categoryFilter === 'Others'
+              ? 'Show all transactions'
+              : `Review unrecognized (${uncategorizedCount})`}
           </button>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-slate-500">
+          {uncategorizedCount > 0
+            ? 'Categories recognized automatically are locked in cleanly; only unrecognized items ask for your input.'
+            : '✅ All imported transactions are categorized automatically.'}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleExportCurrentPage}
@@ -771,115 +765,6 @@ export function TransactionsView({
           </button>
         </div>
       </div>
-
-      {/* Collapsible Manual Transaction Entry Form */}
-      {showAddForm && (
-        <form
-          onSubmit={handleAddManualTransaction}
-          className="rounded-xl border border-[#cde0dc] bg-white p-5 shadow-xs"
-        >
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-slate-900">✍️ Add manual transaction</h3>
-            <div className="flex items-center gap-1 rounded-lg bg-[#f1f4f2] p-0.5">
-              <button
-                type="button"
-                onClick={() => setNewType('expense')}
-                className={`h-7 rounded-md px-3 text-xs font-medium transition-colors ${
-                  newType === 'expense'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                💸 Expense
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewType('income')}
-                className={`h-7 rounded-md px-3 text-xs font-medium transition-colors ${
-                  newType === 'income'
-                    ? 'bg-white text-emerald-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                💼 Income
-              </button>
-            </div>
-          </div>
-
-          {addError && (
-            <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
-              {addError}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
-            <div className="lg:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-600">Date</label>
-              <input
-                type="date"
-                required
-                value={newDate}
-                onChange={(e) => setNewDate(e.target.value)}
-                className="font-numeric h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900 focus:border-[#0f766e] focus:outline-none"
-              />
-            </div>
-
-            <div className="lg:col-span-4">
-              <label className="mb-1 block text-xs font-medium text-slate-600">Description</label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Local Bakery Cash Purchase"
-                value={newDescription}
-                onChange={(e) => setNewDescription(e.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#0f766e] focus:outline-none"
-              />
-            </div>
-
-            <div className="lg:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-600">
-                Amount ({currencyLabel(currency)})
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                required
-                placeholder="0.00"
-                value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                className="font-numeric h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#0f766e] focus:outline-none"
-              />
-            </div>
-
-            <div className="lg:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-600">Category</label>
-              <select
-                value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value)}
-                className="h-10 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0f766e] focus:outline-none"
-              >
-                <option value="">✨ Auto-categorize</option>
-                {allCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {categoryEmoji(cat)} {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-end lg:col-span-2">
-              <button
-                type="submit"
-                disabled={addingTx}
-                className="h-10 w-full rounded-lg bg-[#0f766e] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#0d5e57] disabled:opacity-50"
-              >
-                {addingTx ? 'Saving...' : 'Save entry'}
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
 
       {/* Filter Toolbar */}
       <section className="rounded-xl border border-[#e4e7e4] bg-white p-4">
@@ -904,7 +789,11 @@ export function TransactionsView({
             >
               {filterCategories.map((cat) => (
                 <option key={cat} value={cat}>
-                  {cat === 'All' ? 'All categories' : `${categoryEmoji(cat)} ${cat}`}
+                  {cat === 'All'
+                    ? 'All categories'
+                    : cat === 'Others'
+                      ? '❓ Unrecognized (Needs category)'
+                      : `${categoryEmoji(cat)} ${cat}`}
                 </option>
               ))}
             </select>
@@ -958,7 +847,7 @@ export function TransactionsView({
       {emptyLedger ? (
         <EmptyStatementState
           title="No transactions yet 🧾"
-          body="Import a CSV or PDF statement, or use the Add transaction button above to log an entry."
+          body="Import a CSV or text-based PDF bank statement to see your categorized transactions here."
           onNavigateImport={onNavigateImport}
         />
       ) : (
@@ -984,45 +873,65 @@ export function TransactionsView({
                 ) : rows.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="px-5 py-10 text-center text-sm text-slate-500">
-                      No transactions match your current filters.
+                      {categoryFilter === 'Others'
+                        ? '🎉 All transactions are categorized! Clear filters to view your full ledger.'
+                        : 'No transactions match your current filters.'}
                     </td>
                   </tr>
                 ) : (
                   rows.map((row) => {
                     const signed = formatSignedAmount(row.amount, currency);
+                    const isUnknown = row.category === 'Others';
                     const isSaving = savingRowId === row.id;
                     const isDeleting = deletingRowId === row.id;
                     return (
-                      <tr key={row.id} className="transition-colors hover:bg-[#f8faf9]">
-                        <td className="font-numeric whitespace-nowrap px-5 py-3 text-xs text-slate-500">
+                      <tr
+                        key={row.id}
+                        className={`transition-colors ${
+                          isUnknown ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-[#f8faf9]'
+                        }`}
+                      >
+                        <td className="font-numeric whitespace-nowrap px-5 py-3.5 text-xs text-slate-500">
                           {row.date}
                         </td>
-                        <td className="max-w-[300px] truncate px-4 py-3 font-medium text-slate-900">
+                        <td className="max-w-[300px] truncate px-4 py-3.5 font-medium text-slate-900">
                           {row.description}
                         </td>
                         <td className="whitespace-nowrap px-4 py-2.5">
-                          <select
-                            aria-label={`Category for ${row.description}`}
-                            value={row.category}
-                            disabled={isSaving}
-                            onChange={(e) => handleCategoryChange(row.id, e.target.value)}
-                            className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 transition-colors hover:border-[#0f766e] focus:border-[#0f766e] focus:outline-none disabled:opacity-50"
-                          >
-                            {allCategories.map((cat) => (
-                              <option key={cat} value={cat}>
-                                {categoryEmoji(cat)} {cat}
+                          {isUnknown ? (
+                            <select
+                              aria-label={`Assign category for ${row.description}`}
+                              value=""
+                              disabled={isSaving}
+                              onChange={(e) => handleAssignUnknownCategory(row.id, e.target.value)}
+                              className="h-8 rounded-md border border-amber-400 bg-white px-2.5 text-xs font-medium text-amber-900 transition-colors hover:border-amber-500 focus:border-[#0f766e] focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="" disabled>
+                                {isSaving ? 'Saving...' : '❓ Select category...'}
                               </option>
-                            ))}
-                          </select>
+                              {knownCategories.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {categoryEmoji(cat)} {cat}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-xs text-slate-700">
+                              <span className="mr-1.5" aria-hidden="true">
+                                {categoryEmoji(row.category)}
+                              </span>
+                              {row.category}
+                            </span>
+                          )}
                         </td>
                         <td
-                          className={`font-numeric whitespace-nowrap px-4 py-3 text-right font-semibold ${
+                          className={`font-numeric whitespace-nowrap px-4 py-3.5 text-right font-semibold ${
                             signed.isPositive ? 'text-emerald-700' : 'text-slate-900'
                           }`}
                         >
                           {signed.text}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                        <td className="whitespace-nowrap px-4 py-3.5 text-right">
                           <button
                             type="button"
                             disabled={isDeleting}
@@ -1704,12 +1613,27 @@ export function ForecastAndAlertsView({
 // IMPORT STATEMENTS VIEW (Visual Header + Append vs Replace)
 // ============================================================================
 
+const SUPPORTED_BANKS_LIST = [
+  'State Bank of India (SBI)',
+  'Bank of Baroda',
+  'Punjab National Bank (PNB)',
+  'Union Bank of India',
+  'Canara Bank',
+  'HDFC Bank',
+  'ICICI Bank',
+  'Axis Bank',
+  'IDFC FIRST Bank',
+  'IndusInd Bank',
+  'Bandhan Bank',
+] as const;
+
 export function ImportStatementsView({
   token,
   maxMb,
   maxRows,
   onUploadSuccess,
   onViewOverview,
+  onReviewUncategorized,
   onUnauthorized,
 }: {
   token: string;
@@ -1717,11 +1641,14 @@ export function ImportStatementsView({
   maxRows: number;
   onUploadSuccess: (notice: string) => void;
   onViewOverview: () => void;
+  onReviewUncategorized: () => void;
   onUnauthorized: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [pdfPasswordNeeded, setPdfPasswordNeeded] = useState(false);
   const [previewRows, setPreviewRows] = useState<string[][]>([]);
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -1729,10 +1656,14 @@ export function ImportStatementsView({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<UploadResult | null>(null);
 
+  const isPdfSelected = Boolean(selectedFile && selectedFile.name.toLowerCase().endsWith('.pdf'));
+
   function handleFileSelected(file: File | null) {
     setError(null);
     setResult(null);
     setSelectedFile(file);
+    setPdfPassword('');
+    setPdfPasswordNeeded(false);
     setPreviewRows([]);
 
     if (!file) return;
@@ -1742,7 +1673,8 @@ export function ImportStatementsView({
       return;
     }
 
-    if (file.name.toLowerCase().endsWith('.csv')) {
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
       const reader = new FileReader();
       reader.onload = () => {
         const text = String(reader.result || '');
@@ -1751,7 +1683,8 @@ export function ImportStatementsView({
           .map((l) => l.trim())
           .filter(Boolean)
           .slice(0, 9);
-        setPreviewRows(lines.map((line) => line.split(',').map((cell) => cell.replace(/^"|"$/g, '').trim())));
+        const delim = lines.some((l) => l.includes('\t')) ? '\t' : ',';
+        setPreviewRows(lines.map((line) => line.split(delim).map((cell) => cell.replace(/^"|"$/g, '').trim())));
       };
       reader.readAsText(file);
     }
@@ -1770,6 +1703,9 @@ export function ImportStatementsView({
       const formData = new FormData();
       formData.append('file', selectedFile);
       formData.append('mode', importMode);
+      if (pdfPassword.trim()) {
+        formData.append('password', pdfPassword.trim());
+      }
 
       const { data } = await apiRequest<UploadResult>('upload', {
         method: 'POST',
@@ -1778,23 +1714,32 @@ export function ImportStatementsView({
       });
       setResult(data);
       setSelectedFile(null);
+      setPdfPassword('');
+      setPdfPasswordNeeded(false);
       setPreviewRows([]);
       setReplaceConfirmed(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
 
+      const bankPrefix = data.detected_bank ? `${data.detected_bank} · ` : '';
       if (data.mode === 'append') {
         onUploadSuccess(
-          `Appended ${data.rows_loaded ?? 0} new transactions (${data.duplicates_skipped ?? 0} duplicates skipped).`,
+          `${bankPrefix}Appended ${data.rows_loaded ?? 0} new transactions (${data.duplicates_skipped ?? 0} duplicates skipped).`,
         );
       } else if (data.rows_loaded !== undefined) {
-        onUploadSuccess(`Replaced history with ${data.rows_loaded} imported transactions.`);
+        onUploadSuccess(`${bankPrefix}Replaced history with ${data.rows_loaded} imported transactions.`);
       } else {
-        onUploadSuccess('PDF statement parsed.');
+        onUploadSuccess('Statement parsed.');
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return;
+      }
+      if (
+        err instanceof ApiError &&
+        (err.code === 'PDF_PASSWORD_REQUIRED' || err.code === 'PDF_PASSWORD_INCORRECT')
+      ) {
+        setPdfPasswordNeeded(true);
       }
       setError(err instanceof ApiError ? err.message : 'Statement upload failed.');
     } finally {
@@ -1808,11 +1753,11 @@ export function ImportStatementsView({
       <section className="grid grid-cols-1 items-stretch overflow-hidden rounded-2xl border border-[#e4e7e4] bg-white md:grid-cols-12">
         <div className="flex flex-col justify-center p-6 md:col-span-7 md:p-7">
           <h2 className="font-display text-xl font-bold tracking-tight text-slate-900">
-            Bring your statements in cleanly 📄
+            Bring your bank statements in directly 📄
           </h2>
           <p className="mt-1.5 text-sm text-slate-500">
-            Drop a monthly CSV or text-based PDF export. Duplicate rows are automatically detected
-            and skipped in Append mode.
+            Upload CSV, Excel (.xls / .xlsx), TSV, or PDF statements straight from net banking — no
+            column renaming or cleanup needed. Duplicates are skipped automatically in Append mode.
           </p>
           <div className="mt-4">
             <button
@@ -1917,17 +1862,18 @@ export function ImportStatementsView({
             <Upload className="h-5 w-5" />
           </div>
           <p className="mt-3 text-sm font-semibold text-slate-900">
-            {selectedFile ? selectedFile.name : 'Drop a CSV or text-based PDF statement here'}
+            {selectedFile
+              ? selectedFile.name
+              : 'Drop a CSV, Excel (.xls / .xlsx), TSV, or PDF bank statement here'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Required CSV columns:{' '}
-            <span className="font-numeric font-medium text-slate-700">date, description, amount</span>{' '}
-            · Max {maxMb} MB / {maxRows.toLocaleString()} rows
+            Auto-detects bank headers, Indian dates &amp; comma formats, Debit/Credit or Dr/Cr
+            columns · Max {maxMb} MB / {maxRows.toLocaleString()} rows
           </p>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".csv,.pdf"
+            accept=".csv,.tsv,.txt,.xls,.xlsx,.pdf"
             onChange={(e) => handleFileSelected(e.target.files?.[0] || null)}
             className="hidden"
           />
@@ -1940,28 +1886,49 @@ export function ImportStatementsView({
           </button>
         </div>
 
-        {/* CSV 8-row preview */}
+        {/* Optional PDF Password Field */}
+        {(isPdfSelected || pdfPasswordNeeded) && (
+          <div
+            className={`mt-4 rounded-xl border p-4 ${
+              pdfPasswordNeeded
+                ? 'border-amber-300 bg-amber-50'
+                : 'border-slate-200 bg-[#f8faf9]'
+            }`}
+          >
+            <label
+              htmlFor="pdf-statement-password"
+              className="block text-xs font-semibold text-slate-800"
+            >
+              🔐 PDF Statement Password {pdfPasswordNeeded ? '(required to unlock)' : '(optional)'}
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Leave blank if your PDF is not locked. Used only in memory during import and never
+              stored.
+            </p>
+            <input
+              id="pdf-statement-password"
+              type="password"
+              value={pdfPassword}
+              onChange={(e) => setPdfPassword(e.target.value)}
+              placeholder="Enter PDF password if protected..."
+              className="mt-2 h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder-slate-400 focus:border-[#0f766e] focus:outline-none"
+            />
+          </div>
+        )}
+
+        {/* CSV/TSV preview */}
         {previewRows.length > 1 && (
           <div className="mt-5 overflow-hidden rounded-lg border border-slate-200">
             <div className="border-b border-slate-200 bg-[#f8faf9] px-4 py-2 text-xs font-medium text-slate-500">
-              Preview (first {previewRows.length - 1} rows)
+              Raw file preview (first {previewRows.length} lines — account preamble rows are skipped automatically)
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-white text-slate-500">
-                    {previewRows[0].map((col, idx) => (
-                      <th key={idx} className="px-4 py-2 font-medium">
-                        {col}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {previewRows.slice(1).map((row, rIdx) => (
+                  {previewRows.map((row, rIdx) => (
                     <tr key={rIdx}>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="font-numeric px-4 py-2 text-slate-700">
+                      {row.slice(0, 8).map((cell, cIdx) => (
+                        <td key={cIdx} className="font-numeric max-w-[200px] truncate px-3 py-1.5 text-slate-700">
                           {cell}
                         </td>
                       ))}
@@ -2020,37 +1987,71 @@ export function ImportStatementsView({
                     ? 'Statement appended successfully'
                     : result.rows_loaded !== undefined
                       ? 'Statement imported successfully'
-                      : 'PDF text extracted'}
+                      : 'Statement parsed'}
                 </div>
+                {(result.detected_bank || result.detected_format) && (
+                  <p className="mt-0.5 text-xs font-medium text-emerald-800">
+                    🏦 {result.detected_bank ? `Detected: ${result.detected_bank}` : 'Bank statement detected'}
+                    {result.detected_format ? ` · Format: ${result.detected_format}` : ''}
+                  </p>
+                )}
                 {result.rows_loaded !== undefined && (
                   <p className="font-numeric mt-1 text-xs text-emerald-800">
                     Loaded: {result.rows_loaded}
                     {result.mode === 'append' && result.duplicates_skipped !== undefined
                       ? ` · Duplicates skipped: ${result.duplicates_skipped}`
                       : ''}
-                    {result.rows_skipped ? ` · Invalid rows skipped: ${result.rows_skipped}` : ''}
+                    {result.rows_skipped ? ` · Non-transaction rows skipped: ${result.rows_skipped}` : ''}
                     {result.total_transactions !== undefined
                       ? ` · Total ledger rows: ${result.total_transactions}`
                       : ''}
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={onViewOverview}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 text-xs font-semibold text-white hover:bg-[#0d5e57]"
-              >
-                View Overview
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {result.uncategorized_count !== undefined && result.uncategorized_count > 0 && (
+                  <button
+                    type="button"
+                    onClick={onReviewUncategorized}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    ❓ Categorize {result.uncategorized_count} unrecognized
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onViewOverview}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 text-xs font-semibold text-white hover:bg-[#0d5e57]"
+                >
+                  View Overview
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-            {result.preview && (
-              <pre className="mt-3 max-h-40 overflow-auto rounded-lg border border-emerald-200 bg-white p-3 text-xs text-slate-700">
-                {result.preview}
-              </pre>
-            )}
           </div>
         )}
+      </section>
+
+      {/* Supported Indian Banks Reference */}
+      <section className="rounded-xl border border-[#e4e7e4] bg-white p-6">
+        <div>
+          <h3 className="text-sm font-semibold tracking-tight text-slate-900">
+            🏦 Supported Indian bank statements
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Verified across CSV, Excel (.xls / .xlsx), tab-separated, HTML-table exports, and
+            text-based PDF statements from all major Indian banks:
+          </p>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-x-6 gap-y-2 border-t border-slate-100 pt-4 text-xs text-slate-700 sm:grid-cols-2 lg:grid-cols-3">
+          {SUPPORTED_BANKS_LIST.map((bank) => (
+            <div key={bank} className="flex items-center gap-2 py-1">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0f766e]" />
+              <span className="font-medium text-slate-800">{bank}</span>
+            </div>
+          ))}
+        </div>
       </section>
     </div>
   );
@@ -2304,7 +2305,7 @@ export function SettingsView({
   onUnauthorized: () => void;
 }) {
   const [settingsTab, setSettingsTab] = useState<'account' | 'research'>('account');
-  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(profile.currency || 'UNITS');
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>(profile.currency || 'INR');
   const [savingCurrency, setSavingCurrency] = useState(false);
   const [currencyError, setCurrencyError] = useState<string | null>(null);
 
@@ -2318,7 +2319,7 @@ export function SettingsView({
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
 
   useEffect(() => {
-    setSelectedCurrency(profile.currency || 'UNITS');
+    setSelectedCurrency(profile.currency || 'INR');
   }, [profile.currency]);
 
   async function handleSaveCurrency(e: React.FormEvent) {
@@ -2613,9 +2614,11 @@ export function SettingsView({
 
 export function AdminPortalView({
   token,
+  currentUserId,
   onUnauthorized,
 }: {
   token: string;
+  currentUserId: number;
   onUnauthorized: () => void;
 }) {
   const [adminTab, setAdminTab] = useState<'overview' | 'users'>('overview');
@@ -2623,7 +2626,10 @@ export function AdminPortalView({
   const [usersData, setUsersData] = useState<AdminUsersData | null>(null);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
+  const [savingUserId, setSavingUserId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -2670,7 +2676,34 @@ export function AdminPortalView({
     return () => {
       active = false;
     };
-  }, [token, adminTab, search, onUnauthorized]);
+  }, [token, adminTab, search, refreshTick, onUnauthorized]);
+
+  async function handleUpdateUser(
+    targetId: number,
+    payload: { role?: 'user' | 'admin'; is_active?: boolean },
+    successMsg: string,
+  ) {
+    setError(null);
+    setNotice(null);
+    setSavingUserId(targetId);
+    try {
+      await apiRequest(`admin/users/${targetId}`, {
+        method: 'PATCH',
+        token,
+        body: payload,
+      });
+      setNotice(successMsg);
+      setRefreshTick((t) => t + 1);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setError(err instanceof ApiError ? err.message : 'Could not update user.');
+    } finally {
+      setSavingUserId(null);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -2698,6 +2731,12 @@ export function AdminPortalView({
           User Management
         </button>
       </div>
+
+      {notice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm text-emerald-900">
+          {notice}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-800">
@@ -2745,40 +2784,94 @@ export function AdminPortalView({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[600px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[740px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-100 bg-[#f8faf9] text-xs font-medium text-slate-500">
                   <th className="px-6 py-3">ID</th>
                   <th className="px-4 py-3">Name</th>
                   <th className="px-4 py-3">Email</th>
                   <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">Currency</th>
-                  <th className="px-6 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Transactions</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-6 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {usersData?.users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[#f8faf9]">
-                    <td className="font-numeric px-6 py-3 text-xs text-slate-500">{u.id}</td>
-                    <td className="px-4 py-3 font-medium text-slate-900">{u.name}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600">{u.email}</td>
-                    <td className="px-4 py-3 text-xs text-slate-700">
-                      {u.role.charAt(0).toUpperCase() + u.role.slice(1)}
-                    </td>
-                    <td className="font-numeric px-4 py-3 text-xs text-slate-500">
-                      {u.currency || 'UNITS'}
-                    </td>
-                    <td className="px-6 py-3 text-xs">
-                      <span
-                        className={
-                          u.is_active ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-600'
-                        }
-                      >
-                        {u.is_active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {usersData?.users.map((u) => {
+                  const isSelf = u.id === currentUserId;
+                  const isSaving = savingUserId === u.id;
+                  return (
+                    <tr key={u.id} className="hover:bg-[#f8faf9]">
+                      <td className="font-numeric px-6 py-3 text-xs text-slate-500">{u.id}</td>
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        {u.name}
+                        {isSelf && (
+                          <span className="ml-2 text-xs font-normal text-slate-400">(You)</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600">{u.email}</td>
+                      <td className="px-4 py-3 text-xs text-slate-700">
+                        {isSelf ? (
+                          <span className="font-medium text-[#0f766e]">Admin</span>
+                        ) : (
+                          <select
+                            aria-label={`Change role for ${u.email}`}
+                            value={u.role}
+                            disabled={isSaving}
+                            onChange={(e) => {
+                              const nextRole = e.target.value as 'user' | 'admin';
+                              void handleUpdateUser(
+                                u.id,
+                                { role: nextRole },
+                                `Updated ${u.email} role to ${nextRole}.`,
+                              );
+                            }}
+                            className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800 focus:border-[#0f766e] focus:outline-none disabled:opacity-50"
+                          >
+                            <option value="user">User</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        )}
+                      </td>
+                      <td className="font-numeric px-4 py-3 text-right text-xs text-slate-600">
+                        {(u.transaction_count ?? 0).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <span
+                          className={
+                            u.is_active ? 'font-semibold text-emerald-700' : 'font-semibold text-rose-600'
+                          }
+                        >
+                          {u.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-3 text-right">
+                        {isSelf ? (
+                          <span className="text-xs text-slate-400">—</span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() =>
+                              void handleUpdateUser(
+                                u.id,
+                                { is_active: !u.is_active },
+                                `${u.is_active ? 'Deactivated' : 'Activated'} ${u.email}.`,
+                              )
+                            }
+                            className={`h-8 rounded-md border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                              u.is_active
+                                ? 'border-rose-200 bg-white text-rose-700 hover:bg-rose-50'
+                                : 'border-emerald-200 bg-white text-emerald-700 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {u.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

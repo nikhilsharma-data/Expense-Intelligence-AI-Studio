@@ -12,6 +12,11 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
       'REFUND',
       'REV-',
       'REVERSAL',
+      'INT.PD',
+      'INTEREST PAID',
+      'DIVIDEND',
+      'CASHBACK',
+      'BY SALARY',
     ],
   ],
   ['Rent', ['RENT', 'HOUSE RENT', 'LANDLORD']],
@@ -45,6 +50,10 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
       'HYPERMARKET',
       'RELIANCE FRESH',
       'JIOMART',
+      'BLINKIT',
+      'ZEPTO',
+      'BIGBASKET',
+      'INSTAMART',
     ],
   ],
   [
@@ -97,6 +106,12 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
       'VI ',
       'POSTPAID',
       'PREPAID',
+      'BESCOM',
+      'MSEDCL',
+      'TATA POWER',
+      'ADANI ELECTRICITY',
+      'BSNL',
+      'ACT FIBERNET',
     ],
   ],
   [
@@ -113,7 +128,10 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
       'HEALTH',
     ],
   ],
-  ['Insurance', ['INSURE', 'INSURANCE', 'HOMEINSURE', 'ZENITHINSURE']],
+  [
+    'Insurance',
+    ['INSURE', 'INSURANCE', 'HOMEINSURE', 'ZENITHINSURE', 'LIC ', 'SBI LIFE', 'HDFC LIFE', 'ICICI PRU', 'STAR HEALTH'],
+  ],
   [
     'Investments',
     [
@@ -165,7 +183,7 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ],
   [
     'Credit Card Payment',
-    ['CREDITCARD', 'CREDIT CARD', 'CC9876', 'MOPSOTHDRCARD'],
+    ['CREDITCARD', 'CREDIT CARD', 'CC9876', 'MOPSOTHDRCARD', 'CRED ', 'CC BILL'],
   ],
   ['Cash Withdrawal', ['ATM', 'ATL/', 'CASH WDL', 'CASH WITHDRAW']],
   [
@@ -188,7 +206,7 @@ const CATEGORY_RULES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ],
   [
     'Bank Charges',
-    ['CHARGE', 'FEE', 'PENALTY', 'MIN BAL', 'SMS ALERT'],
+    ['CHARGE', 'FEE', 'PENALTY', 'MIN BAL', 'SMS ALERT', 'AMC ', 'CHQ RETURN'],
   ],
 ];
 

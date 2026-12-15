@@ -2,18 +2,23 @@ import type { CurrencyCode } from './types';
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
-async function parseErrorDetail(response: Response, fallback: string): Promise<string> {
+async function parseErrorDetail(
+  response: Response,
+  fallback: string,
+): Promise<{ detail: string; code?: string }> {
   try {
-    const data = (await response.json()) as { detail?: string; message?: string };
-    return data.detail || data.message || fallback;
+    const data = (await response.json()) as { detail?: string; message?: string; code?: string };
+    return { detail: data.detail || data.message || fallback, code: data.code };
   } catch {
-    return fallback;
+    return { detail: fallback };
   }
 }
 
@@ -56,8 +61,8 @@ export async function apiRequest<T>(
   });
 
   if (!response.ok) {
-    const detail = await parseErrorDetail(response, `Request failed (${response.status})`);
-    throw new ApiError(response.status, detail);
+    const { detail, code } = await parseErrorDetail(response, `Request failed (${response.status})`);
+    throw new ApiError(response.status, detail, code);
   }
 
   const data = (await response.json()) as T;
@@ -69,11 +74,11 @@ export const CURRENCY_OPTIONS: ReadonlyArray<{
   label: string;
   symbol: string;
 }> = [
-  { code: 'UNITS', label: 'Imported units (unspecified)', symbol: 'units' },
   { code: 'INR', label: 'Indian Rupee (₹)', symbol: '₹' },
   { code: 'USD', label: 'US Dollar ($)', symbol: '$' },
   { code: 'EUR', label: 'Euro (€)', symbol: '€' },
   { code: 'GBP', label: 'British Pound (£)', symbol: '£' },
+  { code: 'UNITS', label: 'Imported units (unspecified)', symbol: 'units' },
 ];
 
 export function currencyLabel(currency: CurrencyCode): string {
@@ -119,11 +124,12 @@ export function categoryEmoji(category: string): string {
 
 export function formatAmount(
   value: number | null | undefined,
-  currency: CurrencyCode = 'UNITS',
+  currency: CurrencyCode = 'INR',
 ): string {
   const num = Number(value ?? 0);
   const safe = Number.isFinite(num) ? num : 0;
-  const absFormatted = Math.abs(safe).toLocaleString('en-US', {
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  const absFormatted = Math.abs(safe).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
@@ -145,7 +151,7 @@ export function formatAmount(
 
 export function formatSignedAmount(
   value: number | null | undefined,
-  currency: CurrencyCode = 'UNITS',
+  currency: CurrencyCode = 'INR',
 ): { text: string; isPositive: boolean } {
   const num = Number(value ?? 0);
   const safe = Number.isFinite(num) ? num : 0;

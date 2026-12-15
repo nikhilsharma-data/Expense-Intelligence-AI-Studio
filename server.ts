@@ -22,8 +22,7 @@ import {
   evaluateCategorization,
 } from './server/researchEvaluation.ts';
 import {
-  parseCsvStatement,
-  parsePdfStatement,
+  parseStatementFile,
   StatementValidationError,
 } from './server/statementParser.ts';
 import { ALLOWED_CURRENCIES, store } from './server/store.ts';
@@ -156,7 +155,8 @@ function isWeekendIsoDate(isoDate: string): boolean {
 }
 
 function formatWholeCurrency(value: number, currency: CurrencyCode): string {
-  const rounded = Math.round(value).toLocaleString('en-US');
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+  const rounded = Math.round(value).toLocaleString(locale);
   switch (currency) {
     case 'INR':
       return `₹${rounded}`;
@@ -565,6 +565,7 @@ function buildDashboardOverview(
     insights: { insights },
     transactions: transactionRows.slice(0, 10),
     transactions_total: transactionRows.length,
+    uncategorized_count: sortedRows.filter((row) => row.category === 'Others').length,
     available_categories: availableCategories,
     all_categories: [...CATEGORIES],
     forecast,
@@ -904,9 +905,66 @@ api.get('/admin/users', requireAuth, requireAdmin, (req, res) => {
     role: u.role,
     is_active: u.is_active,
     currency: u.currency,
+    transaction_count: store.getUserTransactions(u.id).length,
   }));
 
   res.json({ users: page, total, limit, offset });
+});
+
+api.patch('/admin/users/:id', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+  const rawIdParam = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  if (!rawIdParam || !/^\d+$/.test(rawIdParam)) {
+    res.status(400).json({ detail: 'Invalid user id' });
+    return;
+  }
+  const targetId = Number(rawIdParam);
+  const target = store.findUserById(targetId);
+  if (!target) {
+    res.status(404).json({ detail: 'User not found' });
+    return;
+  }
+
+  if (target.id === req.principal!.id) {
+    res.status(400).json({ detail: 'You cannot change your own admin role or deactivate your own account.' });
+    return;
+  }
+
+  const nextRole = req.body?.role;
+  const nextActive = req.body?.is_active;
+
+  if (nextRole !== undefined && nextRole !== 'user' && nextRole !== 'admin') {
+    res.status(400).json({ detail: 'Role must be "user" or "admin".' });
+    return;
+  }
+  if (nextActive !== undefined && typeof nextActive !== 'boolean') {
+    res.status(400).json({ detail: 'is_active must be a boolean.' });
+    return;
+  }
+  if (nextRole === undefined && nextActive === undefined) {
+    res.status(400).json({ detail: 'Provide role or is_active to update.' });
+    return;
+  }
+
+  if (nextRole === 'user' || nextRole === 'admin') {
+    target.role = nextRole;
+  }
+  if (typeof nextActive === 'boolean') {
+    if (target.is_active && !nextActive) {
+      target.token_version += 1;
+    }
+    target.is_active = nextActive;
+  }
+
+  store.save();
+  res.json({
+    id: target.id,
+    name: target.name,
+    email: target.email,
+    role: target.role,
+    is_active: target.is_active,
+    currency: target.currency,
+    transaction_count: store.getUserTransactions(target.id).length,
+  });
 });
 
 // Statement Upload (Append with Duplicate Detection or Replace All)
@@ -938,54 +996,64 @@ api.post('/upload', requireAuth, (req: AuthenticatedRequest, res) => {
     }
 
     const userId = req.principal!.id;
-    const filename = file.originalname.toLowerCase();
+    const pdfPassword = typeof req.body?.password === 'string' && req.body.password.trim()
+      ? req.body.password.trim()
+      : undefined;
 
     try {
-      let parsedRecords: Array<{ date: string; description: string; amount: number; category: string }>;
-      let rowsSkipped = 0;
-      let preview: string | undefined;
+      const parsed = await parseStatementFile(file.buffer, file.originalname, MAX_UPLOAD_ROWS, {
+        password: pdfPassword,
+      });
+      let parsedRecords = parsed.records;
+      const rowsSkipped = parsed.rowsSkipped;
+      const preview = parsed.preview;
 
-      if (filename.endsWith('.csv')) {
-        const parsed = parseCsvStatement(file.buffer, MAX_UPLOAD_ROWS);
-        parsedRecords = parsed.records;
-        rowsSkipped = parsed.rowsSkipped;
-      } else if (filename.endsWith('.pdf')) {
-        const parsed = await parsePdfStatement(file.buffer, MAX_UPLOAD_ROWS);
-        parsedRecords = parsed.records;
-        rowsSkipped = parsed.rowsSkipped;
-        preview = parsed.preview;
-      } else {
-        res.status(400).json({ detail: 'Unsupported file type. Use CSV or PDF.' });
-        return;
-      }
+      // Apply any merchant categories this user previously taught the app
+      parsedRecords = parsedRecords.map((record) => {
+        if (record.category === 'Others') {
+          const learned = store.getLearnedCategory(userId, record.description);
+          if (learned && ALLOWED_CATEGORIES.has(learned)) {
+            return { ...record, category: learned };
+          }
+        }
+        return record;
+      });
 
       if (rawMode === 'append') {
         const { added, duplicatesSkipped } = store.appendUserTransactions(userId, parsedRecords);
+        const uncategorizedCount = added.filter((r) => r.category === 'Others').length;
         res.json({
           status: 'success',
           mode: 'append',
           rows_loaded: added.length,
           rows_skipped: rowsSkipped,
           duplicates_skipped: duplicatesSkipped,
+          uncategorized_count: uncategorizedCount,
           total_transactions: store.getUserTransactions(userId).length,
+          detected_bank: parsed.detectedBank,
+          detected_format: parsed.detectedFormat,
           preview,
         });
         return;
       }
 
       store.replaceUserTransactions(userId, parsedRecords);
+      const uncategorizedCount = parsedRecords.filter((r) => r.category === 'Others').length;
       res.json({
         status: 'success',
         mode: 'replace',
         rows_loaded: parsedRecords.length,
         rows_skipped: rowsSkipped,
         duplicates_skipped: 0,
+        uncategorized_count: uncategorizedCount,
         total_transactions: parsedRecords.length,
+        detected_bank: parsed.detectedBank,
+        detected_format: parsed.detectedFormat,
         preview,
       });
     } catch (err) {
       if (err instanceof StatementValidationError) {
-        res.status(err.statusCode).json({ detail: err.message });
+        res.status(err.statusCode).json({ detail: err.message, code: err.code });
         return;
       }
       res.status(500).json({ detail: 'Internal server error' });
@@ -1052,18 +1120,20 @@ api.patch('/transactions/:id', requireAuth, (req: AuthenticatedRequest, res) => 
     return;
   }
 
-  const updated = store.updateTransactionCategory(req.principal!.id, transactionId, category);
-  if (!updated) {
+  const result = store.updateTransactionCategory(req.principal!.id, transactionId, category);
+  if (!result) {
     res.status(404).json({ detail: 'Transaction not found' });
     return;
   }
 
   res.json({
-    id: updated.id,
-    date: updated.date,
-    description: updated.description,
-    amount: updated.amount,
-    category: updated.category,
+    id: result.transaction.id,
+    date: result.transaction.date,
+    description: result.transaction.description,
+    amount: result.transaction.amount,
+    category: result.transaction.category,
+    updated_count: result.updatedCount,
+    learned_merchant: result.learnedMerchant,
   });
 });
 
@@ -1305,7 +1375,7 @@ async function ensureDemoUserSeeded() {
 
   const passwordHash = await bcrypt.hash('DemoPass123!', 10);
   const user = store.createUser('Alex Morgan', demoEmail, passwordHash, 'user');
-  user.currency = 'USD';
+  user.currency = 'INR';
 
   const rawRows: Array<[string, string, number]> = [
     ['2025-01-01', 'Monthly Salary Deposit', 5200.0],
@@ -1365,11 +1435,22 @@ async function ensureDemoUserSeeded() {
   store.save();
 }
 
+async function ensureAdminUserSeeded() {
+  const adminEmail = 'admin@example.com';
+  if (store.findUserByEmail(adminEmail)) return;
+
+  const passwordHash = await bcrypt.hash('AdminPass123!', 10);
+  const admin = store.createUser('Platform Admin', adminEmail, passwordHash, 'admin');
+  admin.currency = 'INR';
+  store.save();
+}
+
 // -------------------------------
 // Frontend Serving (Vite Dev Middleware or Static Dist)
 // -------------------------------
 async function startServer() {
   await ensureDemoUserSeeded();
+  await ensureAdminUserSeeded();
 
   const distPath = path.resolve(__dirname, 'dist');
   const isProduction = process.env.NODE_ENV === 'production' && fs.existsSync(distPath);
