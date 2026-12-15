@@ -1,0 +1,5 @@
+{
+  "name": "Expense Intelligence Platform",
+  "description": "A full-stack personal-finance application for uploading bank statements, tracking spending, forecasting expenses, detecting unusual transactions, and generating practical insights.",
+  "requestFramePermissions": []
+}
